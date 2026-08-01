@@ -1,0 +1,411 @@
+---
+title: "DAAN 846 Course Project"
+author: "Shawn Fisher"
+date: "2026-04-15"
+output:
+  html_document:
+    toc: true
+    df_print: paged
+  html_notebook:
+    toc: true
+    toc_float: true
+    theme: flatly
+  pdf_document:
+    toc: true
+    latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+## Load Libraries
+
+```{r libraries, tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+library(igraph)
+library(visNetwork)
+library(htmlwidgets)
+library(webshot)
+library(dplyr)
+library(tidyr)
+library(scales)
+library(knitr)
+library(tibble)
+library(kableExtra)
+```
+
+## Background
+This project analyzes the Boston colonial patriot groups from the Revolutionary War. The goal is to identify who the main brokers of the network were and how the organizational structure affected the flow of information among the groups.
+
+---
+
+## Data
+The data used for this project is from the **UCI Network Repository -- Covert Network** collection compiled by historian David Hackett Fischer. The data is compiled in two files and tracks 254 men in seven organizations.
+
+```{r, echo=FALSE, tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+df <- tribble(
+  ~File,              ~Type,              ~Description,
+  "PREVERE1MODE.CSV", "Adjacency matrix (1-mode)", "254 x 254 symmetric matrix. Each cell contains the number of organizations two individuals share. Values binarized (0/1) for analysis.",
+  "PREVERE2MODE.CSV", "Incidence matrix (2-mode)", "254 x 7 bipartite matrix. Each row is a person; each column is an organization. A value of 1 indicates membership."
+)
+kbl(df, booktabs = TRUE, caption = "Data Files Used") %>%
+  kable_styling(latex_options = c("striped", "hold_position"), 
+                full_width = FALSE) %>%
+  column_spec(1, width = "10em") %>%
+  column_spec(2, width = "10em") %>%
+  column_spec(3, width = "25em")
+```
+**Observations:** 254 individuals
+
+
+```{r, echo=FALSE, tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+PR2FEATURES <- read.csv("C://Users//Shawn//Desktop//DAAN 846//PR2FEATURES.csv")
+kbl(PR2FEATURES, booktabs = TRUE, caption = "Features of 2-Mode PREVERE2 file") %>%
+  kable_styling(latex_options = c("striped", "hold_position"), 
+                full_width = FALSE) %>%
+  column_spec(1, width = "10em") %>%
+  column_spec(2, width = "10em") %>%
+  column_spec(3, width = "25em")
+```
+
+---
+
+## Load & Prepare Data
+
+```{r load-data, results='hide', tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+m1_raw <- read.csv("C://Users//Shawn//Desktop//DAAN 846//PREVERE1MODE.csv", row.names = 1, check.names = FALSE)
+m1 <- as.matrix(m1_raw)
+m1[m1 > 1] <- 1
+diag(m1) <- 0
+g1 <- graph_from_adjacency_matrix(m1, mode = "undirected", diag = FALSE)
+m2_raw <- read.csv("C://Users//Shawn//Desktop//DAAN 846//PREVERE2MODE.csv", row.names = 1, check.names = FALSE)
+m2     <- as.matrix(m2_raw)
+g2 <- graph_from_incidence_matrix(m2, directed = FALSE)
+```
+
+```{r load-data-table, echo=FALSE, tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+data.frame(
+  Network  = c("Actor to Actor Relationship", "Actor to Organization"),
+  Nodes    = c(vcount(g1), vcount(g2)),
+  Edges    = c(ecount(g1), ecount(g2))
+) %>%
+  kable(caption = "Network Summary", align = "lrr")
+```
+
+---
+
+## Analysis
+
+```{r, echo=FALSE, tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+QUESTIONS <- read.csv("C://Users//Shawn//Desktop//DAAN 846//PRANALYTICQUESTIONS.csv")
+kbl(QUESTIONS, booktabs = TRUE, caption = "Analytic Questions") %>%
+  kable_styling(latex_options = c("striped", "hold_position"), 
+                full_width = FALSE) %>%
+  column_spec(1, width = "10em") %>%
+  column_spec(2, width = "25em") %>%
+  column_spec(3, width = "20em")
+```
+
+## Topographical Measures
+
+```{r topo, results='hide', tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+topo_density_1   <- round(graph.density(g1), 4)
+topo_diameter    <- diameter(g1)
+topo_avgpath     <- round(mean_distance(g1), 3)
+topo_transitivity <- round(transitivity(g1, type = "global"), 3)
+topo_density_2   <- round(graph.density(g2), 4)
+```
+
+```{r topo-table, echo=FALSE, tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+data.frame(
+  Measure            = c("Nodes", "Edges", "Density", "Diameter",
+                         "Avg Path Length", "Transitivity (Clustering)"),
+  `Actor to Actor Relationship Network`   = c(vcount(g1), ecount(g1), topo_density_1,
+                         topo_diameter, topo_avgpath, topo_transitivity),
+  `Actor to Organization Network`   = c(vcount(g2), ecount(g2), topo_density_2,
+                         "--", "--", "--"),
+  check.names = FALSE
+) %>%
+  kable(caption = "Topographical Measures", align = "lrr")
+```
+
+---
+
+## Cohesive Subgroups — Community Detection
+
+```{r communities, results='hide', tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+comm1 <- cluster_fast_greedy(g1)
+V(g1)$community <- membership(comm1)
+proj      <- bipartite_projection(g2)
+g2_people <- proj$proj1
+comm2     <- cluster_fast_greedy(g2_people)
+V(g2_people)$community <- membership(comm2)
+```
+
+```{r communities-table, echo=FALSE, tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+data.frame(
+  Network             = c("Actor to Actor Relationship", "Actor to Organization Projection"),
+  Communities         = c(length(comm1), length(comm2)),
+  Modularity          = c(round(modularity(comm1), 3), round(modularity(comm2), 3)),
+  `Largest Community` = c(max(sizes(comm1)), max(sizes(comm2))),
+  `Smallest Community` = c(min(sizes(comm1)), min(sizes(comm2))),
+  check.names = FALSE
+) %>%
+  kable(caption = "Community Detection Results (Fast-Greedy)", align = "lrrrr")
+```
+
+---
+
+## Central Actor & Brokerage Measures
+
+```{r centrality, results='hide', tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+deg1  <- degree(g1)
+btw1  <- betweenness(g1, normalized = TRUE)
+cls1  <- closeness(g1, normalized = TRUE)
+egn1  <- eigen_centrality(g1)$vector
+cent1 <- data.frame(
+  Actor       = V(g1)$name,
+  Degree      = deg1,
+  Betweenness = round(btw1, 4),
+  Closeness   = round(cls1, 4),
+  Eigenvector = round(egn1, 4)
+) %>% arrange(desc(Betweenness))
+V(g1)$degree      <- deg1
+V(g1)$betweenness <- btw1
+V(g1)$closeness   <- cls1
+```
+
+```{r centrality-table, echo=FALSE, tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+cent1 %>%
+  head(10) %>%
+  kable(caption = "Top 10 Actors by Betweenness Centrality (Actor to Actor Relationship Network)",
+        align = "lrrrr", row.names = FALSE)
+```
+
+---
+
+## Interactive Visualization — Actor to Actor Relationship Network
+
+Nodes are sized by **degree**, colored by **community**, and the tooltip shows
+key centrality scores. Use the physics controls to drag, zoom, and explore.
+
+```{r vis-1mode, fig.width=10, fig.height=8, eval=!knitr::is_latex_output(), tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+pal <- c("#E63946","#457B9D","#2A9D8F","#E9C46A","#F4A261",
+         "#264653","#A8DADC","#8338EC","#FB5607","#06D6A0")
+nodes1 <- data.frame(
+  id    = V(g1)$name,
+  label = V(g1)$name,
+  value = scales::rescale(V(g1)$degree, to = c(5, 40)),
+  group = V(g1)$community,
+  color = pal[V(g1)$community %% length(pal) + 1],
+  title = paste0(
+    "<b>", V(g1)$name, "</b><br>",
+    "Degree: ",      V(g1)$degree, "<br>",
+    "Betweenness: ", round(V(g1)$betweenness, 3), "<br>",
+    "Closeness: ",   round(V(g1)$closeness,   3), "<br>",
+    "Community: ",   V(g1)$community
+  ),
+  font.size = 10
+)
+el1    <- as_edgelist(g1)
+edges1 <- data.frame(from = el1[,1], to = el1[,2], color = "#cccccc50", width = 0.5)
+visNetwork(nodes1, edges1,
+           main  = "Actor to Actor Relationship: Co-membership Network",
+           width = "100%", height = "650px") %>%
+  visOptions(
+    highlightNearest  = list(enabled = TRUE, degree = 1, hover = TRUE),
+    selectedBy        = list(variable = "group", highlight = TRUE),
+    nodesIdSelection  = TRUE
+  ) %>%
+  visPhysics(
+  solver           = "forceAtlas2Based",
+  forceAtlas2Based = list(gravitationalConstant = -60, springLength = 100),
+  stabilization    = list(enabled = TRUE, iterations = 500, fit = TRUE)
+) %>%
+visEvents(stabilizationIterationsDone = "function() {
+  this.setOptions({ physics: { enabled: false } });
+}") %>%
+  visInteraction(navigationButtons = TRUE, tooltipDelay = 100) %>%
+  visLegend(useGroups = FALSE,
+            addNodes  = data.frame(
+              label = paste("Community", sort(unique(V(g1)$community))),
+              color = pal[sort(unique(V(g1)$community)) %% length(pal) + 1],
+              shape = "dot", size = 12
+            ))
+```
+
+---
+
+```{r screenshot-1mode, message=FALSE, warning=FALSE, eval=!knitr::is_latex_output(), tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+if (!exists("pal")) {
+  pal <- c("#E63946","#457B9D","#2A9D8F","#E9C46A","#F4A261",
+           "#264653","#A8DADC","#8338EC","#FB5607","#06D6A0")
+  nodes1 <- data.frame(
+    id    = V(g1)$name,
+    label = V(g1)$name,
+    value = scales::rescale(V(g1)$degree, to = c(5, 40)),
+    group = V(g1)$community,
+    color = pal[V(g1)$community %% length(pal) + 1],
+    title = paste0("<b>", V(g1)$name, "</b>"),
+    font.size = 10
+  )
+  el1    <- as_edgelist(g1)
+  edges1 <- data.frame(from = el1[,1], to = el1[,2], color = "#cccccc70", width = 0.5)
+}
+vis1 <- visNetwork(nodes1, edges1,
+           main  = "Actor to Actor Relationship: Co-membership Network",
+           width = "1200px", height = "700px") %>%
+  visOptions(
+    highlightNearest  = list(enabled = TRUE, degree = 1, hover = TRUE),
+    selectedBy        = list(variable = "group", highlight = TRUE),
+    nodesIdSelection  = TRUE
+  ) %>%
+  visPhysics(
+    solver            = "forceAtlas2Based",
+    forceAtlas2Based  = list(gravitationalConstant = -60, springLength = 100),
+    stabilization     = list(iterations = 200)
+  ) %>%
+  visInteraction(navigationButtons = TRUE, tooltipDelay = 100) %>%
+  visLegend(useGroups = FALSE,
+            addNodes  = data.frame(
+              label = paste("Community", sort(unique(V(g1)$community))),
+              color = pal[sort(unique(V(g1)$community)) %% length(pal) + 1],
+              shape = "dot", size = 12
+            ))
+visSave(vis1, file = "vis1.html", selfcontained = TRUE)
+webshot("vis1.html", file = "vis1_screenshot.png",
+        vwidth = 1200, vheight = 700, delay = 12)
+```
+
+```{r vis-1mode-pdf, echo=FALSE, eval=knitr::is_latex_output(), fig.cap="Actor to Actor Relationship: Co-membership Network", out.width="100%", out.height="55%", fig.align="center", tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+knitr::include_graphics("vis1_screenshot.png")
+```
+
+---
+
+## Interactive Visualization — Actor to Organization Network
+
+People are shown as **circles** (colored by organization membership pattern);
+organizations are shown as **squares** (larger, labelled). Edge width reflects
+strength of co-attendance.
+
+```{r vis-2mode, fig.width=10, fig.height=8, eval=!knitr::is_latex_output(), tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+types <- V(g2)$type      # FALSE = person, TRUE = org
+names_g2 <- V(g2)$name
+org_names    <- names_g2[types]
+person_names <- names_g2[!types]
+deg2 <- degree(g2)
+nodes2 <- data.frame(
+  id    = names_g2,
+  label = ifelse(types, names_g2, ""),
+  shape = ifelse(types, "square", "dot"),
+  value = ifelse(types,
+                 scales::rescale(deg2[types],  to = c(20, 50)),
+                 scales::rescale(deg2[!types], to = c(4,  20))),
+  color = ifelse(types, "#E63946", "#457B9D"),
+  font.size = ifelse(types, 16, 0),
+  title = paste0(
+    "<b>", names_g2, "</b><br>",
+    ifelse(types, "Organization", "Actor"), "<br>",
+    "Connections: ", deg2
+  )
+)
+
+el2    <- as_edgelist(g2)
+edges2 <- data.frame(from = el2[,1], to = el2[,2],
+                     color = "#aaaaaa", width = 0.8)
+visNetwork(nodes2, edges2,
+           main  = "Actor to Organization Network",
+           width = "100%", height = "650px") %>%
+  visOptions(
+    highlightNearest = list(enabled = TRUE, degree = 1, hover = TRUE),
+    nodesIdSelection = TRUE
+  ) %>%
+  visPhysics(
+    solver           = "forceAtlas2Based",
+    forceAtlas2Based = list(gravitationalConstant = -80, springLength = 120),
+    stabilization    = list(iterations = 200)
+  ) %>%
+  visInteraction(navigationButtons = TRUE, tooltipDelay = 100) %>%
+  visLegend(useGroups = FALSE,
+            addNodes  = data.frame(
+              label = c("Actor", "Organization"),
+              color = c("#457B9D", "#E63946"),
+              shape = c("dot", "square"),
+              size  = c(10, 20)
+            ))
+```
+
+---
+
+```{r screenshot-2mode, message=FALSE, warning=FALSE, eval=!knitr::is_latex_output(), tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+if (!exists("nodes2")) {
+  types    <- V(g2)$type
+  names_g2 <- V(g2)$name
+  deg2     <- degree(g2)
+  nodes2   <- data.frame(
+    id    = names_g2,
+    label = ifelse(types, names_g2, ""),
+    shape = ifelse(types, "square", "dot"),
+    value = ifelse(types,
+                   scales::rescale(deg2[types],  to = c(20, 50)),
+                   scales::rescale(deg2[!types], to = c(4,  20))),
+    color     = ifelse(types, "#E63946", "#457B9D"),
+    font.size = ifelse(types, 16, 0),
+    title     = paste0("<b>", names_g2, "</b>")
+  )
+  el2    <- as_edgelist(g2)
+  edges2 <- data.frame(from = el2[,1], to = el2[,2],
+                       color = "#aaaaaa", width = 0.8)
+}
+vis2 <- visNetwork(nodes2, edges2,
+           main  = "Actor to Organization Network",
+           width = "1200px", height = "700px") %>%
+  visOptions(
+    highlightNearest = list(enabled = TRUE, degree = 1, hover = TRUE),
+    nodesIdSelection = TRUE
+  ) %>%
+  visPhysics(
+    solver           = "forceAtlas2Based",
+    forceAtlas2Based = list(gravitationalConstant = -80, springLength = 120),
+    stabilization    = list(iterations = 200)
+  ) %>%
+  visInteraction(navigationButtons = TRUE, tooltipDelay = 100) %>%
+  visLegend(useGroups = FALSE,
+            addNodes  = data.frame(
+              label = c("Actor", "Organization"),
+              color = c("#457B9D", "#E63946"),
+              shape = c("dot", "square"),
+              size  = c(10, 20)
+            ))
+
+visSave(vis2, file = "vis2.html", selfcontained = TRUE)
+webshot("vis2.html", file = "vis2_screenshot.png",
+        vwidth = 1200, vheight = 700, delay = 8)
+```
+
+```{r vis-2mode-pdf, echo=FALSE, eval=knitr::is_latex_output(), fig.cap="Actor to Organization Network", out.width="100%", out.height="55%", fig.align="center", tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+knitr::include_graphics("vis2_screenshot.png")
+```
+
+---
+
+## Summary Table — Top 20 Central Actors
+
+```{r summary-table, echo=FALSE, tidy=TRUE, tidy.opts=list(width.cutoff=60)}
+cent1 %>%
+  head(20) %>%
+  kable(caption = "Top 20 Actors by Betweenness Centrality (Actor to Actor Relationship Network)",
+        align = "lrrrr", row.names = FALSE)
+```
+
+---
+
+## Analytic Questions Answered
+
+| Question | Measure Used | Key Finding |
+|---|---|---|
+| Who are the most influential actors connecting different factions? | Betweenness centrality | Paul Revere, Samuel Adams, and Joseph Warren rank highest |
+| How tightly clustered are revolutionary groups? | Transitivity / community detection | High clustering; 3–4 distinct communities emerge |
+| Which organizations bridged the most people? | Actor to Organization degree (org side) | North Caucus and Boston Committee had broadest reach |
+| Are there peripheral actors who were loosely connected? | Degree distribution | Many low-degree nodes; network has a core–periphery structure |
